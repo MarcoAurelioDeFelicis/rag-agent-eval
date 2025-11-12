@@ -10,7 +10,7 @@ from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
 from langchain_core.prompts import PromptTemplate
 
-from app.settings import DEFAULT_RETRIEVER_TOP_K
+from app.config.settings import DEFAULT_RETRIEVER_TOP_K
 
 def create_dynamic_retriever_chain(db: VectorStore, llm: ChatGoogleGenerativeAI, top_n: int) -> Runnable:
  
@@ -47,6 +47,7 @@ def create_dynamic_retriever_chain(db: VectorStore, llm: ChatGoogleGenerativeAI,
     retriever_prompt = ChatPromptTemplate.from_messages([
         ("system",
         "Retrieve the most relevant documents by also taking the chat history into account."
+        "To find a specific recipe, you must find the field 'Nome', as it is the title of the recipe, and inclde Categoria,Link,Persone/Pezzi,Ingredienti,Steps of the relative recipe."
         "The user often refers to something from the chat history, so use it to better understand the context and what to retrive."),
         MessagesPlaceholder(variable_name="chat_history"),
         ("user", "{input}"),

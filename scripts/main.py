@@ -1,35 +1,27 @@
-import sys
-import os
-import argparse
-import logging
-import traceback
+import sys, os, argparse, logging, traceback, signal
 from google.api_core.exceptions import ResourceExhausted
-import signal
 
-'''MAIN CONFIG'''
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+'''MAIN ROOT CONFIG'''
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from app import settings
-from app.keys_config import configure_api_keys
-from app.vector_store import create_vector_store
-from app.rag_orchestrator import RAGorchestrator
+from app.config import settings
+from app.config.keys_config import configure_api_keys
+from app.core.vector_store.builder import create_vector_store
+from app.core.rag_orchestrator import RAGorchestrator
 from app.eval.evaluator import get_accuracy_evaluator
 from app.eval.eval_scorer import get_percentage_scorer
+from app.flow.app_graph import create_app_graph
 
-# quit (Ctrl+C) TODO: fix it
 def signal_handler(sig, frame):
     print("\n⛔ Execution interrupted by user. Exiting...")
     sys.exit(0)
 signal.signal(signal.SIGINT, signal_handler)
 
-# --- LOGGING SETUP ---
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s',
     stream=sys.stdout 
 )
-
-""" EVAL WORKFLOW """
 
 def run_evaluation(user_input, answer, context):
     logging.info("--- Starting Evaluation ---")
@@ -70,8 +62,7 @@ def run_evaluation(user_input, answer, context):
     except (ValueError, TypeError):
         logging.warning("Could not determine a percentage score from the model's output.")
 
-""" RAG WORKFLOW """
-
+""" MAIN WORKFLOW """
 def main(args):
     try:
         configure_api_keys()
@@ -80,57 +71,25 @@ def main(args):
             persist_directory=settings.DB_PERSIST_DIRECTORY
         )
         orchestrator = RAGorchestrator(db)
-        logging.info("🧠 RAG Culinary Assistant is ready!")
+        app_graph = create_app_graph(run_evaluation_func=run_evaluation)
 
-        # --- CHAT LOOP ---
-        last_user_input, last_answer = None, None
-        
+        logging.info("🧠 RAG Culinary Assistant is ready!")
         print("\nTO START: Write your questions about the recipes (or 'quit' to close the chat).")
 
-        while True:
+        #--- INITIAL APP STATE ---
+        app_state = {
+            "rag_orchestrator": orchestrator,
+            "last_question": "",
+            "last_answer": "",
+            "auto_evaluate": args.evaluate,
+            "should_exit": False,
+        }
+
+        while not app_state["should_exit"]:
             user_input = input("\n👤 You: ")
-            
-            if user_input.lower() == 'quit':
-                print("👋 See you next time!")
-                break
-            
-            if user_input.lower() == '/eval':
-                if last_user_input and last_answer:
-                    try:
-                        run_evaluation(last_user_input, last_answer, orchestrator.last_retrieved_docs)
-                    except Exception as e:
-                        logging.error(f"Evaluation failed with an error: {e}", exc_info=True)
-                        print("\n🤖 Assistant: Evaluation failed. Check logs for details.")
-                else:
-                    print("\n🤖 Assistant: You must ask a question before you can evaluate an answer.")
-                continue
-
-            #--- INVOKE RAG ORCHESTRATOR ---
-            answer = orchestrator.invoke(user_input)
-            
-            #--- CONTEXT RETRIEVING ---
-            print("\n" + "="*50)
-            print("🔍 CONTEXT RETRIEVED AND PASSED TO LLM:")
-
-            retrieved_context = orchestrator.last_retrieved_docs
-            if retrieved_context:
-                for i, doc in enumerate(retrieved_context):
-                    print(f"--- Document {i+1} ---\n{doc.page_content}\n")
-            else:
-                print("!!! NO CONTEXT RETRIEVED !!!")
-            print("="*50 + "\n")
-            
-            print("\n🤖 Assistant:", answer)
-            
-            last_user_input, last_answer = user_input, answer
-
-            # --- EVALUATION ---
-            if args.evaluate:
-                try:
-                    run_evaluation(user_input, answer, orchestrator.last_retrieved_docs)
-                except ResourceExhausted:
-                    logging.error("API quota exceeded for BOTH models during auto-evaluation.")
-                    print("\n🤖 Assistant: Automatic evaluation failed due to API usage limits.")
+            app_state["user_input"] = user_input
+            result_state = app_graph.invoke(app_state)
+            app_state.update(result_state)
 
     except Exception:
         logging.error("An unexpected error occurred. Printing full traceback:")
